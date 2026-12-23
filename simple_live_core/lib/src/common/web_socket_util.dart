@@ -2,11 +2,7 @@ import 'dart:async';
 
 import 'package:web_socket_channel/io.dart';
 
-enum SocketStatus {
-  connected,
-  failed,
-  closed,
-}
+enum SocketStatus { connected, failed, closed }
 
 class WebScoketUtils {
   SocketStatus status = SocketStatus.closed;
@@ -19,6 +15,7 @@ class WebScoketUtils {
 
   /// 心跳时间
   final int heartBeatTime;
+  final Duration reconnectDelay;
 
   /// 接收到信息
   final Function(dynamic)? onMessage;
@@ -40,6 +37,7 @@ class WebScoketUtils {
   WebScoketUtils({
     required this.url,
     required this.heartBeatTime,
+    this.reconnectDelay = const Duration(seconds: 5),
     this.onMessage,
     this.onClose,
     this.onReconnect,
@@ -60,70 +58,89 @@ class WebScoketUtils {
 
   StreamSubscription<dynamic>? streamSubscription;
 
+  int _generation = 0;
+  bool _stopped = true;
+  bool _usingBackup = false;
+
   void connect({bool retry = false}) async {
-    close();
+    // A close or newer connect may occur while channel.ready is pending.
+    _stopped = false;
+    final generation = ++_generation;
+    _disposeConnection();
+    bool current() => !_stopped && generation == _generation;
     try {
-      var wsurl = url;
-      if (backupUrl != null && backupUrl!.isNotEmpty && retry) {
-        wsurl = backupUrl!;
-      }
-      webSocket = IOWebSocketChannel.connect(
+      _usingBackup = backupUrl != null && backupUrl!.isNotEmpty && retry;
+      final wsurl = _usingBackup ? backupUrl! : url;
+      final channel = IOWebSocketChannel.connect(
         wsurl,
-        connectTimeout: Duration(seconds: 10),
+        connectTimeout: const Duration(seconds: 10),
         headers: headers,
       );
-
-      await webSocket?.ready;
-      ready();
+      webSocket = channel;
+      // Listen before awaiting ready so a handshake failure cannot emit an
+      // uncaught asynchronous stream error.
+      streamSubscription = channel.stream.listen(
+        (data) {
+          if (current()) receiveMessage(data);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (current()) _connectionFailed(error);
+        },
+        onDone: () {
+          if (current()) _scheduleReconnect();
+        },
+      );
+      await channel.ready;
+      if (!current()) return;
+      status = SocketStatus.connected;
+      onReady?.call();
+      heartBeatTimer = Timer.periodic(Duration(milliseconds: heartBeatTime), (
+        _,
+      ) {
+        if (current()) onHeartBeat?.call();
+      });
     } catch (e) {
-      if (!retry) {
+      if (!current()) return;
+      if (!retry && backupUrl != null && backupUrl!.isNotEmpty) {
         connect(retry: true);
-        return;
+      } else {
+        _connectionFailed(e);
       }
-      onError(e, e);
     }
   }
 
-  /// 连接完成
-  void ready() {
-    status = SocketStatus.connected;
-
-    streamSubscription = webSocket?.stream.listen(
-      (data) => receiveMessage(data),
-      onError: (e, s) => onError(e, s),
-      onDone: onDone,
-    );
-
-    onReady?.call();
-    initHeartBeat();
-  }
-
-  void initHeartBeat() {
-    heartBeatTimer = Timer.periodic(
-      Duration(milliseconds: heartBeatTime),
-      (timer) {
-        onHeartBeat?.call();
-      },
-    );
-  }
-
   void receiveMessage(dynamic data) {
-    //接受到一条信息才算重连成功
     reconnectTime = 0;
     onMessage?.call(data);
   }
 
-  void onError(e, s) {
+  void _connectionFailed(Object error) {
+    if (_stopped) return;
     status = SocketStatus.failed;
-    onClose?.call(e.toString());
+    onClose?.call(error.toString());
+    _scheduleReconnect();
   }
 
-  void onDone() {
-    if (status == SocketStatus.closed) {
+  void _scheduleReconnect() {
+    if (_stopped || reconnectTimer != null) return;
+    // Invalidate handlers before cancelling to suppress an onDone from the
+    // same failed socket and any late ready callback.
+    final generation = ++_generation;
+    _disposeConnection();
+    if (reconnectTime >= maxReconnectTime) {
+      _stopped = true;
+      onClose?.call("重连超过最大次数，与服务器断开连接");
       return;
     }
+    reconnectTime++;
     onReconnect?.call();
-    reconnect();
+    reconnectTimer = Timer(reconnectDelay, () {
+      if (!_stopped && generation == _generation) {
+        connect(
+          retry: !_usingBackup && backupUrl != null && backupUrl!.isNotEmpty,
+        );
+      }
+    });
   }
 
   void sendMessage(dynamic message) {
@@ -133,32 +150,28 @@ class WebScoketUtils {
   }
 
   void close() {
-    status = SocketStatus.closed;
-
-    streamSubscription?.cancel();
-
-    reconnectTimer?.cancel();
-    reconnectTimer = null;
-
-    webSocket?.sink.close();
-
-    heartBeatTimer?.cancel();
-    heartBeatTimer = null;
+    _stopped = true;
+    _generation++;
+    _disposeConnection();
   }
 
-  void reconnect() {
+  void _disposeConnection() {
     status = SocketStatus.closed;
-    if (reconnectTime < maxReconnectTime) {
-      reconnectTime++;
-      reconnectTimer ??= Timer.periodic(Duration(seconds: 5), (timer) {
-        connect();
-      });
-    } else {
-      onClose?.call("重连超过最大次数，与服务器断开连接");
-      reconnectTimer?.cancel();
-      reconnectTimer = null;
-      close();
-      return;
+    heartBeatTimer?.cancel();
+    heartBeatTimer = null;
+    reconnectTimer?.cancel();
+    reconnectTimer = null;
+    final subscription = streamSubscription;
+    streamSubscription = null;
+    if (subscription != null) {
+      unawaited(subscription.cancel().catchError((Object _) {}));
+    }
+    final channel = webSocket;
+    webSocket = null;
+    if (channel != null) {
+      unawaited(
+        channel.sink.close().then<void>((_) {}, onError: (Object _) {}),
+      );
     }
   }
 }

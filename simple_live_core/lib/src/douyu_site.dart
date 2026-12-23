@@ -140,9 +140,16 @@ class DouyuSite implements LiveSite {
 
     List<String> urls = [];
     for (var item in data.cdns) {
-      var url = await getPlayUrl(detail.roomId, args, data.rate, item);
-      if (url.isNotEmpty) {
-        urls.add(url);
+      try {
+        final url = await getPlayUrl(detail.roomId, args, data.rate, item);
+        final uri = Uri.tryParse(url);
+        if (uri != null && uri.host.isNotEmpty &&
+            const ['https', 'http', 'rtmp', 'rtmps'].contains(uri.scheme)) {
+          urls.add(url);
+        }
+      } catch (_) {
+        // One unavailable CDN must not discard the other playable lines.
+        // Do not log signed URLs or request credentials.
       }
     }
     return LivePlayUrl(urls: urls);
@@ -166,7 +173,14 @@ class DouyuSite implements LiveSite {
       formUrlEncoded: true,
     );
 
-    return "${result["data"]["rtmp_url"]}/${HtmlUnescape().convert(result["data"]["rtmp_live"].toString())}";
+    final payload = result["data"];
+    if (payload is! Map) return '';
+    final host = payload["rtmp_url"];
+    final stream = payload["rtmp_live"];
+    if (host is! String || host.isEmpty || stream is! String || stream.isEmpty) {
+      return '';
+    }
+    return "$host/${HtmlUnescape().convert(stream)}";
   }
 
   @override
