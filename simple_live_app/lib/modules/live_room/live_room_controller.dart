@@ -19,6 +19,7 @@ import 'package:simple_live_app/app/utils.dart';
 import 'package:simple_live_app/models/db/follow_user.dart';
 import 'package:simple_live_app/models/db/history.dart';
 import 'package:simple_live_app/modules/live_room/player/player_controller.dart';
+import 'bilibili_catch_up.dart';
 import 'danmaku_resume.dart';
 import 'live_recovery.dart';
 import 'package:simple_live_app/modules/settings/danmu_settings_page.dart';
@@ -105,6 +106,40 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   int _playGeneration = 0;
   final _recovery = LiveRecovery();
   Timer? _liveWatchdog;
+  Timer? _bilibiliCatchUpTimer;
+  final _bilibiliCatchUp = BilibiliCatchUp();
+  late final _bilibiliRateWriter = BilibiliCatchUpRateWriter(
+    write: (rate) => player.setRate(rate),
+    currentRate: () => player.state.rate,
+    onError: (e) => Log.logPrint(e),
+  );
+
+  Future<void> _resetBilibiliCatchUp() {
+    _bilibiliCatchUp.reset();
+    return _bilibiliRateWriter.request(BilibiliCatchUp.normalRate);
+  }
+
+  void _updateBilibiliCatchUp() {
+    if (_roomClosed || site.id != Constant.kBiliBili) return;
+    final state = player.state;
+    final eligible =
+        AppSettingsController.instance.bilibiliAutoCatchUp.value &&
+        !isBackground &&
+        !_openingPlaylist &&
+        liveStatus.value &&
+        detail.value?.status == true &&
+        detail.value?.isRecord == false &&
+        playUrls.isNotEmpty &&
+        state.playing &&
+        !state.completed &&
+        !state.buffering;
+    final rate = _bilibiliCatchUp.update(
+      eligible: eligible,
+      position: state.position,
+      buffer: state.buffer,
+    );
+    unawaited(_bilibiliRateWriter.request(rate));
+  }
   Duration? _lastPosition;
   DateTime? _lastProgress;
   DateTime? _stableSince;
@@ -123,6 +158,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     _pendingDouyuRecovery = false;
     _recoveryLineOffset = 0;
     _resetPlaybackClock();
+    unawaited(_resetBilibiliCatchUp());
   }
 
   void _resetPlaybackClock() {
@@ -160,6 +196,9 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
     scrollController.addListener(scrollListener);
 
     super.onInit();
+    _bilibiliCatchUpTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      _updateBilibiliCatchUp();
+    });
     _liveWatchdog = Timer.periodic(const Duration(seconds: 3), (_) {
       if (_roomClosed ||
           isBackground ||
@@ -554,7 +593,17 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       );
       if (!_playCurrent(generation)) return;
       if (playUrl.urls.isEmpty) {
-        SmartDialog.showToast("无法读取播放地址");
+        if (site.id == Constant.kBiliBili &&
+            AppSettingsController.instance.bilibiliBlockPcdn.value) {
+          // Do not keep an old playlist (possibly from before blocking was
+          // enabled) or silently select a PCDN candidate.
+          await player.stop();
+          if (!_playCurrent(generation)) return;
+          errorMsg.value = "没有可用的非 PCDN 线路，请刷新或切换清晰度";
+          SmartDialog.showToast(errorMsg.value);
+        } else {
+          SmartDialog.showToast("无法读取播放地址");
+        }
         return;
       }
       playUrls.value = playUrl.urls;
@@ -588,6 +637,7 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
       }
       return Media(finalUrl, httpHeaders: playHeaders);
     }).toList();
+    await _resetBilibiliCatchUp();
     await initializePlayer();
     if (generation != null && !_playCurrent(generation)) return;
     await player.open(Playlist(mediaList, index: currentLineIndex));
@@ -596,7 +646,19 @@ class LiveRoomController extends PlayerController with WidgetsBindingObserver {
   void setPlayer() async {
     currentLineInfo.value = "线路${currentLineIndex + 1}";
     errorMsg.value = "";
-    await player.jump(currentLineIndex);
+    if (site.id != Constant.kBiliBili) {
+      await player.jump(currentLineIndex);
+      return;
+    }
+    final generation = _playGeneration;
+    _openingPlaylist = true;
+    try {
+      await _resetBilibiliCatchUp();
+      if (!_playCurrent(generation)) return;
+      await player.jump(currentLineIndex);
+    } finally {
+      if (_playCurrent(generation)) _openingPlaylist = false;
+    }
   }
 
   /// The original implementation retries the same signed URLs and assumes
@@ -1256,6 +1318,7 @@ ${error?.stackTrace}''');
       //进入后台，关闭弹幕
       danmakuController?.clear();
       isBackground = true;
+      unawaited(_resetBilibiliCatchUp());
       if (_recovery.running) {
         _cancelRecovery();
         _pendingDouyuRecovery = true;
@@ -1315,9 +1378,11 @@ ${error?.stackTrace}''');
   @override
   void onClose() {
     _roomClosed = true;
+    _bilibiliRateWriter.close();
     _roomGeneration++;
     _cancelRecovery();
     _liveWatchdog?.cancel();
+    _bilibiliCatchUpTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     scrollController.removeListener(scrollListener);
     autoExitTimer?.cancel();

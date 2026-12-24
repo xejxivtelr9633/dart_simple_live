@@ -114,6 +114,30 @@ class PlaySettingsPage extends GetView<AppSettingsController> {
           ),
           Padding(
             padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
+            child: Text("哔哩哔哩直播", style: Get.textTheme.titleSmall),
+          ),
+          SettingsCard(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Obx(() => SettingsSwitch(
+                      title: "自动追帧",
+                      subtitle: "缓存积累时适度提速，接近直播后恢复原速",
+                      value: controller.bilibiliAutoCatchUp.value,
+                      onChanged: controller.setBilibiliAutoCatchUp,
+                    )),
+                AppStyle.divider,
+                Obx(() => SettingsSwitch(
+                      title: "屏蔽 PCDN",
+                      subtitle: "排除 PCDN/MCDN 线路，不自动回退；刷新直播间生效",
+                      value: controller.bilibiliBlockPcdn.value,
+                      onChanged: controller.setBilibiliBlockPcdn,
+                    )),
+              ],
+            ),
+          ),
+          Padding(
+            padding: AppStyle.edgeInsetsA12.copyWith(top: 24),
             child: Text(
               "直播间",
               style: Get.textTheme.titleSmall,

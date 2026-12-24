@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:simple_live_core/src/common/convert_helper.dart';
+import 'package:simple_live_core/src/common/bilibili_live_cdn.dart';
 import 'package:simple_live_core/src/common/http_client.dart';
 import 'package:simple_live_core/src/danmaku/bilibili_danmaku.dart';
 import 'package:simple_live_core/src/interface/live_danmaku.dart';
@@ -22,6 +23,9 @@ class BiliBiliSite implements LiveSite {
 
   @override
   String name = "哔哩哔哩直播";
+
+  /// The mobile/desktop app enables this by default in its playback settings.
+  bool blockPcdn = false;
 
   String cookie = "";
   int userId = 0;
@@ -186,16 +190,8 @@ class BiliBiliSite implements LiveSite {
         }
       }
     }
-    // 对链接进行排序，包含mcdn的在后
-    urls.sort((a, b) {
-      if (a.contains("mcdn")) {
-        return 1;
-      } else {
-        return -1;
-      }
-    });
     return LivePlayUrl(
-      urls: urls,
+      urls: selectBilibiliLiveUrls(urls, blockPcdn: blockPcdn),
       headers: {
         "referer": "https://live.bilibili.com",
         "user-agent":

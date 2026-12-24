@@ -80,6 +80,12 @@ class AppSettingsController extends GetxController {
     playerForceHttps.value = LocalStorageService.instance
         .getValue(LocalStorageService.kPlayerForceHttps, false);
 
+    bilibiliAutoCatchUp.value = LocalStorageService.instance
+        .getValue(LocalStorageService.kBilibiliAutoCatchUp, true);
+    bilibiliBlockPcdn.value = LocalStorageService.instance
+        .getValue(LocalStorageService.kBilibiliBlockPcdn, true);
+    Sites.setBilibiliPcdnBlock(bilibiliBlockPcdn.value);
+
     autoFullScreen.value = LocalStorageService.instance
         .getValue(LocalStorageService.kAutoFullScreen, false);
 
@@ -523,6 +529,21 @@ class AppSettingsController extends GetxController {
     updateFollowThreadCount.value = e;
     LocalStorageService.instance
         .setValue(LocalStorageService.kUpdateFollowThreadCount, e);
+  }
+
+  var bilibiliAutoCatchUp = true.obs;
+  void setBilibiliAutoCatchUp(bool enabled) {
+    bilibiliAutoCatchUp.value = enabled;
+    LocalStorageService.instance
+        .setValue(LocalStorageService.kBilibiliAutoCatchUp, enabled);
+  }
+
+  var bilibiliBlockPcdn = true.obs;
+  void setBilibiliBlockPcdn(bool enabled) {
+    bilibiliBlockPcdn.value = enabled;
+    Sites.setBilibiliPcdnBlock(enabled);
+    LocalStorageService.instance
+        .setValue(LocalStorageService.kBilibiliBlockPcdn, enabled);
   }
 
   var playerForceHttps = false.obs;

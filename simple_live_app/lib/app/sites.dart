@@ -30,6 +30,11 @@ class Sites {
     ),
   };
 
+  static void setBilibiliPcdnBlock(bool enabled) {
+    final site = allSites[Constant.kBiliBili]!.liveSite as BiliBiliSite;
+    site.blockPcdn = enabled;
+  }
+
   static List<Site> get supportSites {
     return AppSettingsController.instance.siteSort
         .map((key) => allSites[key]!)
